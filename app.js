@@ -23,6 +23,9 @@ let recoveryPending = false;
 let recoveryRaw = null;
 let writerReady = false;
 let writerMessage = 'Opening workout storage…';
+let swRegistration = null;
+let updateWaiting = false;
+let reloadingForUpdate = false;
 const SECONDARY_DB = 'liftlog-offline-backup';
 const SECONDARY_DB_STORE = 'snapshots';
 
@@ -183,7 +186,13 @@ function exById(id) { return state.exercises.find(e=>e.id===id) || BASE_EXERCISE
 function isTimed(ex) { return ex.measure==='minutes' || ex.measure==='seconds'; }
 function fmtWeight(v) { const n=Number(v); return Number.isFinite(n) ? String(Number(n.toFixed(2))) : String(v || ''); }
 function doneSets(session) { return (session?.items || []).flatMap(i=>i.sets||[]).filter(s=>s.done); }
-function sessionsSorted() { return [...state.history].sort((a,b) => (b.endedAt || b.startedAt || b.date || '').localeCompare(a.endedAt || a.startedAt || a.date || '')); }
+function sessionsSorted() {
+  return state.history.map((session,index)=>({session,index}))
+    .sort((a,b)=>(b.session.date||'').localeCompare(a.session.date||'') ||
+      (b.session.startedAt||b.session.endedAt||b.session.enteredAt||'').localeCompare(a.session.startedAt||a.session.endedAt||a.session.enteredAt||'') ||
+      b.index-a.index)
+    .map(x=>x.session);
+}
 function statsFor(session) { return {exercises:(session?.items || []).length,sets:doneSets(session).length,volume:(session?.items || []).reduce((sum,item)=>sum + (item.sets||[]).filter(s=>s.done && !isTimed(exById(item.exerciseId))).reduce((v,s)=>v+(Number(s.weight)||0)*(Number(s.reps)||0),0),0)}; }
 function historyExercise(exId,machine=undefined) {
   for(const session of sessionsSorted()) {
@@ -331,10 +340,11 @@ function importSuggestedPlan() {
     if(!Array.isArray(raw.sets) || !raw.sets.length || raw.sets.length>16){toast('Sets must be an array with 1–16 entries');return;}
     const sets=[];
     for(const x of raw.sets){
-      const w=Number(x?.weight??0),r=Number(x?.reps);
+      const hasWeight=x?.weight!==undefined&&x?.weight!=='';
+      const w=hasWeight?Number(x.weight):0,r=Number(x?.reps);
       if(!Number.isFinite(w)||w<0||w>2000||(!isTimed(ex)&&!Number.isInteger(r))||!Number.isFinite(r)||r<1||r>10000){toast('Invalid weight or reps in '+ex.name);return;}
       if(x.cardio!==undefined){try{validateCardio(x.cardio);}catch(err){toast(err.message);return;}}
-      sets.push({weight:isTimed(ex)?'':String(w),reps:String(r),...(isCardio(ex)&&x.cardio?{cardio:deepCopy(x.cardio)}:{})});
+      sets.push({weight:usesWeight(ex)&&hasWeight?String(w):'',reps:String(r),...(isCardio(ex)&&x.cardio?{cardio:deepCopy(x.cardio)}:{})});
     }
     specs.push({exerciseId:ex.id,sets});
   }
@@ -443,10 +453,16 @@ function render() {
 }
 function pageShell(inner) {return `<div class="content">${inner}</div>`;}
 function metrics() {
-  const now=Date.now(),weekAgo=now-7*86400000,monthAgo=now-30*86400000;
-  const recent=state.history.filter(s => (new Date(s.endedAt || s.date+'T12:00:00').getTime() || 0)>=weekAgo);
-  const month=state.history.filter(s => (new Date(s.endedAt || s.date+'T12:00:00').getTime() || 0)>=monthAgo);
+  const today=localDate(),weekStart=new Date(),monthStart=new Date();
+  weekStart.setDate(weekStart.getDate()-6);monthStart.setDate(monthStart.getDate()-29);
+  const weekFrom=localDate(weekStart),monthFrom=localDate(monthStart);
+  const recent=state.history.filter(s => s.date>=weekFrom && s.date<=today);
+  const month=state.history.filter(s => s.date>=monthFrom && s.date<=today);
   return {week:recent.length,month:month.length,sets:month.reduce((n,s)=>n+s.items.filter(i=>!isCardio(exById(i.exerciseId))).reduce((m,i)=>m+i.sets.filter(x=>x.done).length,0),0)};
+}
+function renderUpdateNotice(cls='') {
+  if(!updateWaiting||state.active)return '';
+  return `<div class="notice${cls?' '+cls:''}"><strong>A verified LiftLog update is ready.</strong> Your saved workouts stay on this device.<div class="margin-top-sm"><button class="button sm" data-action="apply-update">Reload to update</button></div></div>`;
 }
 function renderMetrics(){const m=metrics();return `<div class="kpi-grid"><div class="kpi"><strong>${m.week}</strong><span>Sessions / 7d</span></div><div class="kpi"><strong>${m.month}</strong><span>Sessions / 30d</span></div><div class="kpi"><strong>${m.sets}</strong><span>Sets / 30d</span></div></div>`;}
 function renderToday() {
@@ -456,6 +472,7 @@ function renderToday() {
     <h1 class="page-title">Keep getting stronger<span style="color:var(--mint)">.</span></h1>
     <p class="subtle margin-bottom">Your workouts, your pace. Saved instantly on this phone.</p>
     ${!storeAvailable?'<div class="notice warn margin-bottom">Your browser is not saving data reliably. Export a backup before leaving this page.</div>':''}
+    ${renderUpdateNotice('margin-bottom')}
     ${!isActive&&lastPlan?.day===6?'<div class="notice margin-bottom">After Day 6 comes Day 7 off: normal walking and outdoor activity, with no required gym work. Start the next training session when ready.</div>':''}
     <div class="hero card"><div class="eyebrow">${isActive?'WORKOUT IN PROGRESS':'UP NEXT · TAP TO CHANGE'}</div>
     <h2>${isActive?esc(state.active.title):`<button class="plan-picker-title" data-action="show-plan-picker" aria-label="Choose workout routine" aria-haspopup="dialog">${esc(plan.name)} <span aria-hidden="true">⌄</span></button>`}</h2>
@@ -482,7 +499,7 @@ function renderWorkout() {
   const count=doneSets(w).length;const total=w.items.reduce((n,i)=>n+i.sets.length,0);
   return pageShell(`<div class="workout-head"><div class="grow"><div class="eyebrow">${w.editingId?'EDITING SAVED WORKOUT':'ACTIVE WORKOUT'}</div><h1 class="page-title"><button class="plan-picker-title" data-action="show-plan-picker" aria-label="Change workout routine" aria-haspopup="dialog">${esc(w.title)} <span aria-hidden="true">⌄</span></button></h1><div class="subtle">${formatDate(w.date)} · ${count}/${total} entries completed</div></div>
   <button class="button dark sm" data-action="edit-meta">Edit details</button></div>
-  <div class="badges session-badges"><span class="chip green">${esc(w.location==='gym'?'Home gym':'Small gym')}</span>${w.items.some(i=>!isTimed(exById(i.exerciseId)))?`<span class="chip">${esc(unit())} weights</span>`:''}${w.planKey?`<span class="chip">Workout ${esc(w.planKey)}</span>`:''}</div>
+  <div class="badges session-badges"><span class="chip green">${esc(w.location==='gym'?'Home gym':'Small gym')}</span>${w.items.some(i=>usesWeight(exById(i.exerciseId)))?`<span class="chip">${esc(unit())} weights</span>`:''}${w.planKey?`<span class="chip">Workout ${esc(w.planKey)}</span>`:''}</div>
   ${renderQuickPanel()}${renderPlannedCardio(activeProgramPlan())}${renderProgramGuidance(activeProgramPlan())}
   ${w.restUntil && w.restUntil>Date.now()?`<div class="rest-banner" id="rest-banner"><div><div class="eyebrow">REST TIMER</div><strong id="rest-countdown">${formatCountdown(w.restUntil-Date.now())}</strong></div><button class="button dark sm" data-action="skip-rest">Skip rest</button></div>`:''}
   <div class="row margin-bottom cardio-actions"><h2 class="section-title">Exercises</h2><button class="button dark sm" data-action="cardio-picker">+ Cardio</button><button class="button mint-outline sm" data-action="pick-exercise">+ Add exercise</button></div>
@@ -519,28 +536,40 @@ function renderHistory() {
     }).join(''):'<div class="empty"><div class="empty-icon">▤</div><strong>No sessions yet</strong><p>Finish a workout and your full set-by-set history appears here.</p><button class="button sm" data-action="start-plan">Start a workout</button></div>'}`);
 }
 function pointsForExercise(id,machine=undefined) {
-  const ex=exById(id);const rows=[];
+  const ex=exById(id),rows=[],byWeight=usesWeight(ex);
   const selectedMachine=machine===undefined?(historyExercise(id)?.item?.machine||''):machine;
-  for(const session of [...state.history].sort((a,b)=>(a.endedAt||a.date||'').localeCompare(b.endedAt||b.date||''))) {
-    const ds=(session.items||[]).filter(i=>i.exerciseId===id&&(i.machine||'')===selectedMachine).flatMap(i=>i.sets||[]).filter(s=>s.done);
+  for(const session of sessionsSorted().reverse()) {
+    const all=(session.items||[]).filter(i=>i.exerciseId===id&&(i.machine||'')===selectedMachine).flatMap(i=>i.sets||[]).filter(s=>s.done);
+    const ds=all.some(s=>s.role!=='warmup')?all.filter(s=>s.role!=='warmup'):all;
     if(!ds.length) continue;
-    const nums=ds.map(s=>isTimed(ex)?Number(s.reps):(s.weight===''?NaN:Number(s.weight))).filter(v=>Number.isFinite(v));
-    if(nums.length) rows.push({date:session.date, value:Math.max(...nums),id:session.id});
+    if(byWeight){
+      const weighted=ds.filter(s=>s.weight!==''&&s.weight!==null&&Number.isFinite(Number(s.weight)));
+      if(!weighted.length)continue;
+      const best=Math.max(...weighted.map(s=>Number(s.weight)));
+      const atBest=weighted.filter(s=>Number(s.weight)===best).map(s=>Number(s.reps)).filter(Number.isFinite);
+      rows.push({date:session.date,value:best,reps:atBest.length?Math.max(...atBest):null,id:session.id});
+    }else{
+      const nums=ds.map(s=>Number(s.reps)).filter(Number.isFinite);
+      if(nums.length)rows.push({date:session.date,value:Math.max(...nums),reps:null,id:session.id});
+    }
   }
   return rows;
+}
+function progressUnitLabel(ex) {
+  return usesWeight(ex)?unit()+(ex.id==='farmer-carry'?' / hand':''):ex.measure;
 }
 function svgChart(points,ex) {
   if(points.length<1) return '<div class="empty"><strong>No measurements yet</strong><p>Log at least one completed set with a weight or duration to see the chart.</p></div>';
   const width=350,height=195,left=34,right=14,top=23,bottom=35;
   const values=points.map(p=>p.value),max=Math.max(...values),min=Math.min(...values),pad=Math.max((max-min)*.25,max*.1,1),low=Math.max(0,min-pad),high=max+pad;
-  const count=points.length;
+  const count=points.length,metricUnit=progressUnitLabel(ex);
   const px=i=>left+(count===1?(width-left-right)/2:i*(width-left-right)/(count-1));
   const py=v=>top+(high-v)/(high-low)*(height-top-bottom);
   const grid=[0,.5,1].map(t=>{const y=top+t*(height-top-bottom);return `<line x1="${left}" y1="${y}" x2="${width-right}" y2="${y}" class="chart-grid"/><text x="${left-5}" y="${y+4}" text-anchor="end" class="chart-label">${fmtWeight(high-t*(high-low))}</text>`;}).join('');
   const path=points.map((p,i)=>`${i===0?'M':'L'}${px(i).toFixed(2)},${py(p.value).toFixed(2)}`).join(' ');
-  const dots=points.map((p,i)=>`<circle cx="${px(i)}" cy="${py(p.value)}" r="4.5" class="chart-dot"><title>${esc(formatDate(p.date))}: ${fmtWeight(p.value)}</title></circle>`).join('');
+  const dots=points.map((p,i)=>`<circle cx="${px(i)}" cy="${py(p.value)}" r="4.5" class="chart-dot"><title>${esc(formatDate(p.date))}: ${fmtWeight(p.value)} ${esc(metricUnit)}${ex.loadedTimed&&p.reps!==null?` × ${fmtWeight(p.reps)} ${esc(ex.measure)}`:''}</title></circle>`).join('');
   const labels=(count===1?[0]:[0,Math.floor((count-1)/2),count-1].filter((v,i,a)=>a.indexOf(v)===i)).map(i=>`<text x="${px(i)}" y="${height-10}" text-anchor="middle" class="chart-label">${esc(new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric'}).format(parseDate(points[i].date)))}</text>`).join('');
-  return `<div class="chart-wrap"><svg role="img" aria-label="Best ${isTimed(ex)?esc(ex.measure):'weight'} by workout for ${esc(ex.name)}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet">${grid}<path d="${path}" class="chart-line"/>${dots}${labels}</svg></div>`;
+  return `<div class="chart-wrap"><svg role="img" aria-label="Best ${usesWeight(ex)?'weight':esc(ex.measure)} by workout for ${esc(ex.name)}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet">${grid}<path d="${path}" class="chart-line"/>${dots}${labels}</svg></div>`;
 }
 function renderProgress() {
   const activeIds=Array.from(new Set(state.history.flatMap(s=>(s.items||[]).map(i=>i.exerciseId))));
@@ -549,13 +578,14 @@ function renderProgress() {
   const ex=exById(progressExercise),machines=Array.from(new Set(state.history.flatMap(w=>w.items.filter(i=>i.exerciseId===progressExercise&&i.sets.some(s=>s.done)).map(i=>i.machine||''))));
   if(progressMachine===null||!machines.includes(progressMachine))progressMachine=historyExercise(progressExercise)?.item?.machine||'';
   const points=pointsForExercise(progressExercise,progressMachine),max=points.length?Math.max(...points.map(p=>p.value)):0;
-  const first=points[0]?.value,last=points[points.length-1]?.value,diff=points.length>1?roundWeight(last-first):null;
+  const first=points[0]?.value,last=points[points.length-1]?.value,diff=points.length>1?roundWeight(last-first):null,metricUnit=progressUnitLabel(ex);
   return pageShell(`<div class="eyebrow">STRENGTH OVER TIME</div><h1 class="page-title">Your progress</h1><p class="subtle margin-bottom">Track your best completed weight per workout, or minutes for cardio.</p>${renderMetrics()}
   <div class="section-heading"><h2 class="section-title">Exercise trend</h2></div>
   ${options.length?`<div class="field margin-bottom"><label for="progress-select">Choose exercise</label><select id="progress-select" data-action="progress-exercise" style="width:100%">${options.map(e=>`<option value="${esc(e.id)}" ${e.id===progressExercise?'selected':''}>${esc(e.name)}</option>`).join('')}</select></div>
   ${ex.equipment==='Machines'?`<div class="field margin-bottom"><label for="progress-machine">Machine · loads are not comparable across machines</label><select id="progress-machine" data-action="progress-machine">${machines.map(m=>`<option value="${esc(m)}" ${m===progressMachine?'selected':''}>${esc(m||'Unspecified machine (legacy)')}</option>`).join('')}</select></div>`:''}
-  <div class="row margin-bottom"><div><div class="subtle tiny">BEST RECORDED</div><strong style="font-size:27px">${fmtWeight(max)} <span class="subtle">${esc(isTimed(ex)?ex.measure:unit())}</span></strong></div>
-  <div class="right"><div class="subtle tiny">FIRST → LATEST</div><strong>${diff===null?'–':`${diff>0?'+':''}${diff} ${esc(isTimed(ex)?ex.measure:unit())}`}</strong></div></div>
+  <div class="row margin-bottom"><div><div class="subtle tiny">BEST RECORDED</div><strong style="font-size:27px">${fmtWeight(max)} <span class="subtle">${esc(metricUnit)}</span></strong></div>
+  <div class="right"><div class="subtle tiny">FIRST → LATEST</div><strong>${diff===null?'–':`${diff>0?'+':''}${diff} ${esc(metricUnit)}`}</strong></div></div>
+  ${ex.loadedTimed&&points.length?`<p class="subtle small margin-bottom">Duration at top load: ${points.length>1?`first ${fmtWeight(points[0].reps??'—')} ${esc(ex.measure)} → latest ${fmtWeight(points.at(-1).reps??'—')} ${esc(ex.measure)}`:`${fmtWeight(points[0].reps??'—')} ${esc(ex.measure)}`}</p>`:''}
   ${svgChart(points,ex)}<p class="subtle small margin-top-sm">Only completed sets count. For unilateral exercises, record the weight in the same way each time (e.g., per dumbbell).</p>`:
   '<div class="empty"><div class="empty-icon">⌁</div><strong>Charts appear after your first logged workout</strong><p>Complete and save a session to start building a progress graph.</p><button class="button sm" data-action="start-plan">Start a workout</button></div>'}`);
 }
@@ -588,8 +618,8 @@ function undoLastSet() {
 }
 function renderMore() {
   const custom=state.exercises.filter(e=>e.custom).length;
-  return pageShell(`<div class="eyebrow">LIFTLOG 4.4.1 · ON THIS DEVICE</div><h1 class="page-title">Settings & backup</h1><p class="subtle margin-bottom">Your workouts save on this phone. Share a file when you want ChatGPT to review them.</p>
-    <div class="stack">${backupDue()?'<div class="notice warn">Backup recommended: you have new workouts saved only on this iPhone. Export your JSON backup to Files.</div>':''}<div class="card"><h2 class="section-title margin-bottom">Workout defaults</h2>
+  return pageShell(`<div class="eyebrow">LIFTLOG 4.4.2 · ON THIS DEVICE</div><h1 class="page-title">Settings & backup</h1><p class="subtle margin-bottom">Your workouts save on this phone. Share a file when you want ChatGPT to review them.</p>
+    <div class="stack">${renderUpdateNotice()}${backupDue()?'<div class="notice warn">Backup recommended: you have new workouts saved only on this iPhone. Export your JSON backup to Files.</div>':''}<div class="card"><h2 class="section-title margin-bottom">Workout defaults</h2>
       <div class="input-row"><label for="location-select">Equipment</label><select id="location-select" data-action="settings-location"><option value="gym" ${state.settings.location==='gym'?'selected':''}>Home gym</option><option value="small" ${state.settings.location==='small'?'selected':''}>Small gym</option></select></div><div class="divider"></div>
       <div class="input-row"><label for="unit-select">Weight units</label><select id="unit-select" data-action="settings-unit"><option value="lb" ${unit()==='lb'?'selected':''}>Pounds (lb)</option><option value="kg" ${unit()==='kg'?'selected':''}>Kilograms (kg)</option></select></div><div class="divider"></div>
       <div class="input-row"><label for="rest-select">Rest timer</label><select id="rest-select" data-action="settings-rest">${[0,60,90,120,180].map(v=>`<option value="${v}" ${state.settings.restSeconds===v?'selected':''}>${v===0?'Off':`${v} seconds`}</option>`).join('')}</select></div></div>
@@ -656,11 +686,11 @@ function showEditSet(itemId,setId) {
 function saveEditSet(itemId,setId) {
   const item=itemById(itemId),set=item?.sets.find(s=>s.id===setId);if(!set)return;
   const ex=exById(item.exerciseId),timed=isTimed(ex);
-  const reps=document.getElementById('set-edit-reps')?.value ?? '';
-  const weight=usesWeight(ex)?(document.getElementById('set-edit-weight')?.value??''):'';
+  const reps=String(document.getElementById('set-edit-reps')?.value ?? '').trim();
+  const weight=usesWeight(ex)?String(document.getElementById('set-edit-weight')?.value??'').trim():'';
   if(reps!=='' && (!Number.isFinite(Number(reps))||(!timed&&!Number.isInteger(Number(reps)))||Number(reps)<0)) {toast(timed?'Enter a nonnegative duration':'Enter nonnegative whole-number reps');return;}
   let details;if(isCardio(ex)){try{details=readCardioFields();}catch(err){toast(err.message,5000);return;}}
-  if(!timed && weight!=='' && (!Number.isFinite(Number(weight))||Number(weight)<0)) {toast('Enter a valid weight');return;}
+  if(usesWeight(ex) && weight!=='' && (!Number.isFinite(Number(weight))||Number(weight)<0)) {toast('Enter a valid weight');return;}
   const fillRest=usesWeight(ex)&&set.role!=='warmup'&&set.weight===''&&weight!=='';
   set.weight=weight;set.reps=reps;if(details)set.cardio=details;
   const role=document.getElementById('set-edit-role')?.value;
@@ -715,7 +745,9 @@ function finishWorkout() {
   if(!doneSets(w).length && !confirm('No sets are marked complete. Save this workout anyway?'))return;
   const remaining=w.items.flatMap(i=>i.sets).filter(s=>!s.done&&!s.skipped);
   if(remaining.length&&!confirm(`Finish this session and mark ${remaining.length} unlogged sets as skipped? Only completed work will count. Your next suggestion will move on without making up omitted work.`))return;
-  const record=deepCopy(w);record.endedAt=new Date().toISOString();record.restUntil=null;
+  const record=deepCopy(w);record.restUntil=null;
+  if(w.editingId){record.endedAt=w.endedAt||'';record.updatedAt=new Date().toISOString();}
+  else record.endedAt=new Date().toISOString();
   for(const item of record.items)for(const s of item.sets)if(!s.done){s.skipped=true;s.completedAt=null;}
   delete record.editingId;
   if(w.editingId){const idx=state.history.findIndex(s=>s.id===w.editingId);if(idx>=0){record.id=w.editingId;state.history[idx]=record;}else state.history.push(record);}
@@ -848,7 +880,7 @@ function validateBackup(d) {
     for(const key of ['defaultSets','defaultReps','increment','incrementKg'])if(e[key]!=null&&!numeric(e[key]))fail();
     if(e.defaultSets!=null&&(!Number.isInteger(Number(e.defaultSets))||Number(e.defaultSets)<1||Number(e.defaultSets)>16))fail();
   }
-  const checkWorkout=w=>{if(!obj(w)||!text(w.date)||!text(w.title))fail();strings(w,['startedAt','endedAt','notes','location']);checkItems(w.items);};
+  const checkWorkout=w=>{if(!obj(w)||!text(w.date)||!text(w.title))fail();strings(w,['startedAt','endedAt','updatedAt','enteredAt','notes','location']);checkItems(w.items);};
   for(const w of d.history){if(!obj(w))fail();id(w.id);checkWorkout(w);}
   // Active edits intentionally reuse the saved workout's item/set IDs.
   if(d.active!=null){if(!obj(d.active)||!text(d.active.id))fail();const saved=new Set(ids);ids.clear();id(d.active.id);checkWorkout(d.active);ids.clear();for(const x of saved)ids.add(x);}
@@ -926,6 +958,12 @@ document.addEventListener('click',event=>{
   if(!writerReady&&action!=='export-recovery')return;
   if(recoveryPending)return;
   if(recoveryRequired&&!['export-recovery','import-json','reset'].includes(action))return;
+  if(action==='apply-update'){
+    if(state.active){toast('Finish or discard your active workout before updating.',5000);return;}
+    if(swRegistration?.waiting){reloadingForUpdate=true;swRegistration.waiting.postMessage('SKIP_WAITING');}
+    else location.reload();
+    return;
+  }
   if(action==='export-recovery'){exportRecovery();return;}
   if(action==='close-sheet'){closeSheet();return;}
   if(action==='nav'){setTab(b.dataset.value);return;}
@@ -1013,7 +1051,7 @@ document.addEventListener('click',event=>{
   if(action==='edit-meta'){showWorkoutMeta();return;}
   if(action==='save-meta'){
     const name=document.getElementById('workout-title')?.value.trim();const date=document.getElementById('workout-date')?.value;
-    if(!name||!/^\d{4}-\d{2}-\d{2}$/.test(date)){toast('Enter a name and valid date');return;}
+    if(!name||!validActivityDate(date)){toast('Enter a name and valid date');return;}
     state.active.title=name;state.active.date=date;persist();closeSheet();render();return;
   }
   if(action==='toggle-history'){historyOpen=historyOpen===id?null:id;render();return;}
@@ -1071,9 +1109,24 @@ document.addEventListener('change',event=>{
   if(action==='settings-unit'){changeUnits(t.value);return;}
   if(action==='settings-rest'){state.settings.restSeconds=Number(t.value);persist();render();toast('Rest preference saved');return;}
 });
-window.addEventListener('visibilitychange',()=>{if(!document.hidden)updateRestDisplay();});
+function watchServiceWorker(reg) {
+  swRegistration=reg;
+  const mark=()=>{if(reg.waiting&&navigator.serviceWorker.controller){updateWaiting=true;render();}};
+  mark();
+  reg.addEventListener?.('updatefound',()=>{
+    const worker=reg.installing;
+    worker?.addEventListener?.('statechange',()=>{if(worker.state==='installed')mark();});
+  });
+}
+window.addEventListener('visibilitychange',()=>{
+  if(!document.hidden){
+    updateRestDisplay();
+    if(navigator.onLine&&!state.active)swRegistration?.update?.().catch(()=>{});
+  }
+});
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
-  window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(err=>console.warn('Offline installer failed:',err)));
+  navigator.serviceWorker.addEventListener?.('controllerchange',()=>{if(reloadingForUpdate)location.reload();});
+  window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').then(watchServiceWorker).catch(err=>console.warn('Offline installer failed:',err)));
 }
 render();
 // The browser releases this exclusive lock when the document closes. A second

@@ -8,7 +8,7 @@
   // Fail closed until OAuth and the replacement sync protocol pass release gates.
   const PRODUCTION_SYNC_ENABLED = false;
   const disabledMessage = 'Google sync is disabled pending authentication and data-integrity validation.';
-  const SHEET_ID = '1kqksEeg9CO4UCigEWgbBK0WldeoLzp_5Vw4TPKYHWtU';
+  const SHEET_ID = ''; // Unconfigured; Google sync is disabled.
   const CLIENT_KEY = 'liftlog.google.oauthClientId.v1';
   const SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
   const API = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}`;

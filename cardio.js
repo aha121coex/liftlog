@@ -62,7 +62,7 @@ function cardioRows(){
   for(const w of state.history){
     const context=w.items.some(i=>!isCardio(exById(i.exerciseId))&&i.sets.some(s=>s.done))?'With lifting':'Cardio only';
     for(const item of w.items){const ex=exById(item.exerciseId);if(!isCardio(ex))continue;
-      for(const s of item.sets){if(!s.done&&!s.skipped)continue;const minutes=Number(s.reps)*(ex.measure==='seconds'?1/60:1);if(!Number.isFinite(minutes)||minutes<=0)continue;
+      for(const s of item.sets){if(!s.done||s.skipped)continue;const minutes=Number(s.reps)*(ex.measure==='seconds'?1/60:1);if(!Number.isFinite(minutes)||minutes<=0)continue;
         const c=s.cardio||{};rows.push({id:JSON.stringify([w.id,item.id,s.id]),workoutId:w.id,date:w.date,startedAt:w.startedAt||'',context,ex,c,minutes,distanceKm:c.distance!==undefined&&c.distance!==''?Number(c.distance)*(c.distanceUnit==='mi'?1.609344:1):null});
       }
     }

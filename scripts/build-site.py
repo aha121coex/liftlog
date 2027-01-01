@@ -3,9 +3,10 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 root = Path(__file__).resolve().parents[1]
-subprocess.run(['python3', str(root/'scripts/prepare-shell.py'), '--check'], check=True)
+subprocess.run([sys.executable, str(root/'scripts/prepare-shell.py'), '--check'], check=True)
 output = root/'dist'
 if output.exists():
     shutil.rmtree(output)
@@ -14,7 +15,7 @@ files = ['index.html','cardio.js','program.js','app.js','styles.css','sw.js','ma
 for name in files:
     shutil.copy2(root/name, output/name)
 subprocess.run([
-    'python3', str(root/'drawdown/scripts/build-static.py'),
+    sys.executable, str(root/'drawdown/scripts/build-static.py'),
     '--output', str(output/'drawdown'),
 ], check=True)
 (output/'.nojekyll').touch()

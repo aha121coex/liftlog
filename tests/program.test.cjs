@@ -37,3 +37,20 @@ test('timed Pallof holds require and retain load without becoming cardio',async(
 test('machine changes clear unmatched pending loads and never mix progress or completed sets',async()=>{const h=await setup();h.run("startWorkout('plan','H1D2');state.active.items[0].machine='Home';state.active.items[0].sets.forEach(s=>Object.assign(s,{weight:'100',done:true}));finishWorkout();startWorkout('plan','H2D2');changeMachine(state.active.items[0].id,'Gym')");assert.equal(h.run('state.active.items[0].sets.every(s=>s.weight===\'\')'),true);h.run("state.active.items[0].sets.forEach(s=>Object.assign(s,{weight:'200',done:true}));changeMachine(state.active.items[0].id,'Other')");assert.equal(h.run('state.active.items[0].machine'),'Gym');h.run('finishWorkout()');assert.equal(h.run("pointsForExercise('leg-press','Home')[0].value"),100);assert.equal(h.run("pointsForExercise('leg-press','Gym')[0].value"),200);h.run("startWorkout('plan','H1D2');changeMachine(state.active.items[0].id,'Home')");assert.equal(h.run('state.active.items[0].sets[0].weight'),'100');});
 test('program roles, skips, prescriptions and machine identity survive complete backup round-trip',async()=>{const h=await setup();h.run("startWorkout('plan','H2D4');state.active.items[0].machine='Stack 1';addWarmup(state.active.items[0].id);skipSet(state.active.items[0].id,state.active.items[0].sets[0].id);persist()");const snapshot=value(h,'state');const reopened=boot(h.data.get(KEY));await reopened.ready();reopened.restore(snapshot);assert.deepEqual(value(reopened,'state.active'),snapshot.active);});
 test('malformed or contradictory new metadata fails restore before any saved state changes',async()=>{const h=await setup();h.run("startWorkout('plan','H1D1');persist()");const before=h.data.get(KEY);for(const update of [s=>{s.active.items[0].sets[0].role='mystery';},s=>{Object.assign(s.active.items[0].sets[0],{done:true,skipped:true});},s=>{s.active.items[0].machine={};},s=>{s.active.items[0].prescription.max=-1;}]){const bad=value(h,'state');update(bad);h.restore(bad);assert.equal(h.data.get(KEY),before);}});
+test('loaded timed exercises validate weight in UI, keep weight on routine import, and chart top load',async()=>{
+  const h=await setup();
+  h.run("startWorkout('plan','H1D6')");
+  const before=h.run('JSON.stringify(state.active)');
+  h.elements['set-edit-weight']={value:'-15'};h.elements['set-edit-reps']={value:'35'};
+  h.run('saveEditSet(state.active.items[0].id,state.active.items[0].sets[0].id)');
+  assert.equal(h.run('JSON.stringify(state.active)'),before);
+  assert.match(h.elements.toast.textContent,/valid weight/);
+  h.run('validateBackup(state)');
+  h.elements['import-plan']={value:JSON.stringify({liftlogRoutine:1,name:'Carry block',location:'gym',exercises:[{name:'Farmer carry',sets:[{weight:35,reps:40}]},{name:'Plank',sets:[{weight:10,reps:45}]}]})};
+  h.run('importSuggestedPlan()');
+  assert.equal(h.run('state.templates[0].items[0].sets[0].weight'),'35');
+  assert.equal(h.run('state.templates[0].items[0].sets[0].reps'),'40');
+  assert.equal(h.run('state.templates[0].items[1].sets[0].weight'),'');
+  h.run("state.history=[{id:'c1',date:'2026-10-01',startedAt:'2026-10-01T10:00:00Z',endedAt:'2026-10-01T11:00:00Z',title:'Carry 1',items:[{id:'ci1',exerciseId:'farmer-carry',sets:[{id:'cs0',weight:'20',reps:'45',role:'warmup',done:true},{id:'cs1',weight:'30',reps:'40',role:'working',done:true}]}]},{id:'c2',date:'2026-10-08',startedAt:'2026-10-08T10:00:00Z',endedAt:'2026-10-08T11:00:00Z',title:'Carry 2',items:[{id:'ci2',exerciseId:'farmer-carry',sets:[{id:'cs2',weight:'35',reps:'30',role:'working',done:true}]}]}]");
+  assert.deepEqual(value(h,"pointsForExercise('farmer-carry').map(p=>[p.value,p.reps])"),[[30,40],[35,30]]);
+});
