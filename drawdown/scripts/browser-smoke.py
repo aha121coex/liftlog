@@ -55,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def ready(page):
-    page.wait_for_function("document.querySelector('#refresh-button') && !document.querySelector('#refresh-button').disabled")
+    page.wait_for_function("() => document.querySelector('#refresh-button') && !document.querySelector('#refresh-button').disabled")
 
 
 def refresh(page):
@@ -168,7 +168,7 @@ def main():
         page.evaluate('navigator.serviceWorker.ready.then(() => true)')
         page.reload()
         ready(page)
-        page.wait_for_function('navigator.serviceWorker.controller !== null')
+        page.wait_for_function('() => navigator.serviceWorker.controller !== null')
         if args.engine == 'webkit':
             # WebKit automation can reject offline navigation before the worker runs.
             server.shutdown()
