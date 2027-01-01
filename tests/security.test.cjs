@@ -13,4 +13,11 @@ test('production entry points cannot authenticate, fetch or resolve conflicts',a
  vm.runInNewContext(fs.readFileSync('sync.js','utf8'),ctx);
  const s=window.LiftLogSync;s.connect();await s.sync();await s.chooseConflict('workouts','w','sheet');s.schedule();assert.match(s.status.message,/disabled/);assert.equal(calls,0);assert.match(s.renderCard(),/paused/);
  assert.doesNotMatch(fs.readFileSync('index.html','utf8'),/accounts.google.com\/gsi/);
+ assert.doesNotMatch(fs.readFileSync('sync.js','utf8'),/1kqksEeg9CO4UCigEWgbBK0WldeoLzp_5Vw4TPKYHWtU/);
+});
+test('co-hosted Drawdown app declares strict CSP and no-referrer policy',()=>{
+ const html=fs.readFileSync('drawdown/index.html','utf8');
+ assert.match(html,/http-equiv="Content-Security-Policy"/);
+ assert.match(html,/script-src 'self'/);
+ assert.match(html,/name="referrer" content="no-referrer"/);
 });

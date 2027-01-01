@@ -142,6 +142,6 @@ test('generation date and CLI arguments are validated before fetching or writing
   assert.throws(() => parseArgs(['--output']), /Usage/);
   assert.throws(() => parseArgs(['--whatever', 'path']), /Usage/);
   const args = parseArgs(['--output', 'dist/data.json', '--previous', 'old.json']);
-  assert.match(args.output, /dist\/data\.json$/);
+  assert.match(args.output, /dist[\\/]data\.json$/);
   assert.match(args.previous, /old\.json$/);
 });
